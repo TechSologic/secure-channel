@@ -1,15 +1,42 @@
 {
   "name": "@techsologic/secure-channel",
-  "version": "0.0.0-design.0",
-  "description": "Public interface proposal for a server-authenticated request and reply channel",
+  "version": "0.1.0-alpha.0",
+  "description": "Server-authenticated request and reply channels for JavaScript applications",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
   "exports": {
-    "./client": { "types": "./src/client.d.ts" },
-    "./server": { "types": "./src/server.d.ts" }
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
   },
-  "files": ["src", "test"],
-  "scripts": { "test": "tsc -p tsconfig.json" },
-  "devDependencies": { "typescript": "5.9.3" }
+  "files": [
+    "dist",
+    "SECURITY.md",
+    "test/examples.ts",
+    "test/boundaries.ts"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "npm run build && tsc -p tsconfig.json && node --test test/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.6.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TechSologic/secure-channel.git"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
 }

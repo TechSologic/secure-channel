@@ -1,0 +1,20 @@
+name: Library checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: node scripts/check-release.mjs
+      - run: node --test scripts/check-release.test.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: node scripts/pack-release.mjs

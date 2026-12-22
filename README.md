@@ -4,9 +4,16 @@ A server-authenticated channel for applications that exchange requests and repli
 The application chooses the service it trusts and decides what a connected caller
 may do. The channel authenticates the service and protects the conversation.
 
-**Interface draft.** This private package contains TypeScript declarations and
-compile checks only. There is no executable handshake, verified implementation
-or published artifact. Use synthetic examples for design work.
+**Private standalone alpha.** Run the synthetic tests on Node.js 24. Production
+integration and independent review remain open. See the [security model](SECURITY.md)
+for trust configuration, message formats and storage requirements.
+
+Application payloads are UTF-8 JSON objects up to 256 KiB with a nonempty
+`type` of at most 256 characters. For example, send
+`new TextEncoder().encode(JSON.stringify({ type: 'question', id: 1 }))`.
+The codec parses and reserializes each object. Use strings to preserve exact
+binary data. Reserve `time` and `nonce` for the channel and avoid the action
+types `PQ_KEY_EXCHANGE`, `FAILED`, `Captcha` and `ECDHE`.
 
 ## Client
 
@@ -36,7 +43,7 @@ async function submit(
 }
 ```
 
-[Client declarations](src/client.d.ts) · [Typed example](test/examples.ts)
+`@techsologic/secure-channel/client` · [Typed example](test/examples.ts)
 
 `connect` owns one fresh transport. It checks the signed offer, completes the
 exchange and waits for the first protected reply before returning. A failed
@@ -76,7 +83,7 @@ function serve(
 }
 ```
 
-[Server declarations](src/server.d.ts) · [Compile-time boundaries](test/boundaries.ts)
+`@techsologic/secure-channel/server` · [Compile-time boundaries](test/boundaries.ts)
 
 1. `start` creates the signed opening frame and protects pending state.
 2. `receive` restores that state, checks its scope and lifetime and consumes
@@ -107,7 +114,7 @@ prove atomic storage or establish the authenticity of network input.
 
 ## Failure contract
 
-The public operations return [typed outcomes](src/common.d.ts). Keep provider
+The public operations return typed `Result<T>` outcomes. Keep provider
 errors, stack traces and internal reasons local. Translate them into bounded
 outcomes before returning control to an application. An application denial
 can be a valid protected reply.
@@ -120,14 +127,17 @@ can be a valid protected reply.
 | `unavailable` | No action was dispatched. A new connection may be attempted. |
 | `outcome-unknown` | An action may have reached the service. Reconcile its authoritative result before any retry, including after cancellation. |
 
-## Check the proposal
+## Run the checks
 
 ```sh
 npm ci --ignore-scripts
 npm test
+node --test scripts/check-release.test.mjs
+node scripts/pack-release.mjs
 ```
 
-The tests compile calls to both public entry points and require invalid uses
-to remain type errors. Before building a runtime, agree on the exact wire
-contract, how state and replay records survive a change of server instance,
-and how a privileged worker can participate without a general key export.
+The source checkout includes a working in-memory transport, signing provider
+and storage example in `test/channel.test.mjs`. It exercises both endpoints.
+The test stores live in one process and assume a short test lifetime. The
+packaging check installs the archive in a fresh directory and loads both public
+entry points.
