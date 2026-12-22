@@ -1,11 +1,13 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
-import { appPayload, base64, decode, encode, failure, fields, handshake, importKey, lifetime, open, readFrame, readPayload, seal, text } from "./common.js";
-import type { ChannelScope, Result } from './common.js';
-export type { ChannelScope, Failure, Result } from './common.js';
+import { appPayload, base64, decode, encode, failure, fields, handshake, importKey, lifetime, maxRequestField, open, readFrame, readPayload, seal, text } from "./common.js";
+import type { ChannelScope, Expiry, Result } from './common.js';
+export type { ChannelScope, Expiry, Failure, Result } from './common.js';
 
 /** Snapshot the expected identity before starting the exchange. */
 export interface TrustedServer extends ChannelScope {
+  /** Fixed by default. Idle mode renews after each matching protected reply. */
+  readonly expiry?: Expiry;
   readonly verificationKey: Uint8Array;
 }
 
@@ -35,20 +37,23 @@ export interface OpenedChannel {
 export async function connect(
   server: TrustedServer, transport: Transport, signal?: AbortSignal
 ): Promise<Result<OpenedChannel>> {
-  const session = new Session(transport);
+  const session = new Session(transport, server.expiry === 'idle');
   return session.start(server, signal);
 }
 
 class Session implements ClientChannel {
   readonly #lifetime = new AbortController();
   readonly #transport: Transport;
-  readonly #expires = Date.now() + lifetime;
-  readonly #timer: ReturnType<typeof setTimeout>;
+  #expires = Date.now() + lifetime;
+  #timer: ReturnType<typeof setTimeout>;
   #key?: CryptoKey | undefined;
   #state = '';
   #pending = false;
 
-  constructor(transport: Transport) {
+  readonly #idle: boolean;
+
+  constructor(transport: Transport, idle: boolean) {
+    this.#idle = idle;
     this.#transport = transport;
     this.#timer = setTimeout(() => this.close(), lifetime);
   }
@@ -90,7 +95,7 @@ class Session implements ClientChannel {
         const incoming = await this.#transport.start(active);
         this.#check(active);
         reason = 'untrusted-server';
-        const frame = readFrame(incoming);
+        const frame = readFrame(incoming, 'response');
         if (frame.u?.type !== handshake) throw new Error('Expected offer');
         const offer = fields(frame.u.request);
         const pk = decode(offer.pk, ml_kem1024.lengths.publicKey);
@@ -137,7 +142,8 @@ class Session implements ClientChannel {
         const nonce = crypto.randomUUID();
         const e = await seal(key, { ...action, nonce, time: Math.floor(Date.now() / 1000) });
         this.#check(active);
-        const frame = encode({ state: this.#state, e });
+        // Bound the actual encoded field, including nonce, timestamp, IV and tag.
+        const frame = encode({ state: this.#state, e: text(e, maxRequestField) });
         dispatched = true;
         return this.#reply(await this.#transport.exchange(frame, active), nonce, active);
       });
@@ -153,13 +159,18 @@ class Session implements ClientChannel {
 
   async #reply(bytes: Uint8Array, expected: string, active: AbortSignal) {
     this.#check(active);
-    const frame = readFrame(bytes);
+    const frame = readFrame(bytes, 'response');
     if (!frame.e || !this.#key) throw new Error('Missing protected response');
     const { nonce, ...payload } = await open(this.#key, frame.e);
     this.#check(active);
     if (nonce !== expected) throw new Error('Unexpected reply');
     const reply = appPayload(payload);
     this.#state = frame.state;
+    if (this.#idle) {
+      this.#expires = Date.now() + lifetime;
+      clearTimeout(this.#timer);
+      this.#timer = setTimeout(() => this.close(), lifetime);
+    }
     return reply;
   }
 }

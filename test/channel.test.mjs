@@ -8,15 +8,16 @@ const encode = data => new TextEncoder().encode(JSON.stringify(data));
 const decode = data => JSON.parse(new TextDecoder().decode(data));
 const request = encode({ type: 'continue', result: 'tea' });
 
-function example() {
+function example(expiry = 'fixed', maxRequestAgeSeconds = 60) {
   const signing = ml_dsa65.keygen();
   const scope = { serviceId: 'books.example', purpose: 'catalog' };
-  const target = { ...scope, verificationKey: signing.publicKey };
+  const target = { ...scope, expiry, verificationKey: signing.publicKey };
   const records = new Map();
   const used = new Set();
   const calls = [];
   const frames = [];
   const options = {
+    expiry, maxRequestAgeSeconds,
     identity: { ...scope, async signOffer(bytes) { return ml_dsa65.sign(bytes, signing.secretKey); } },
     state: {
       async protect(bytes) {
@@ -159,4 +160,88 @@ test('expiry ends a local channel without sending more data', async t => {
   assert.equal(channel.closed.aborted, true);
   assert.deepEqual(await channel.exchange(request), { ok: false, reason: 'expired' });
   assert.equal(setup.frames.length, 1);
+});
+
+test('the encoded request limit applies after adding nonce, time and GCM overhead', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const setup = example();
+  const channel = await open(t, setup);
+  const action = { type: 'continue', padding: '', result: 'tea' };
+  const overhead = encode({ ...action, nonce: crypto.randomUUID(), time: 1_800_000_000 }).length;
+  const sized = length => encode({ ...action, padding: 'x'.repeat(length - overhead) });
+  assert.ok((await channel.exchange(sized(147425))).ok);
+  assert.equal(decode(setup.frames.at(-1)).e.length, 196607);
+  assert.deepEqual(await channel.exchange(sized(147426)), { ok: false, reason: 'rejected' });
+  assert.equal(setup.frames.length, 2);
+});
+
+test('the action type limit counts characters and allows the exact boundary', async t => {
+  const setup = example();
+  const channel = await open(t, setup);
+  const message = size => encode({ type: 'a'.repeat(size), result: 'tea' });
+  assert.ok((await channel.exchange(message(128))).ok);
+  assert.deepEqual(await channel.exchange(message(129)), { ok: false, reason: 'rejected' });
+  assert.equal(setup.frames.length, 2);
+});
+
+test('the server never returns a continuation too large for the next request', async () => {
+  const setup = example();
+  setup.options.state.protect = async () => 's'.repeat(192 * 1024 + 1);
+  assert.equal((await setup.server.start()).reason, 'unavailable');
+});
+
+test('a large protected reply does not inherit the inbound encrypted field limit', async t => {
+  const setup = example();
+  const channel = await open(t, setup);
+  const response = encode({ type: 'list', data: 'x'.repeat(200 * 1024) });
+  setup.options.application.onRequest = async () => response;
+  const result = await channel.exchange(request);
+  assert.ok(result.ok);
+  assert.deepEqual(result.value, response);
+});
+
+test('idle expiry renews after a verified reply on both peers and stops after inactivity', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+  const setup = example('idle');
+  const channel = await open(t, setup);
+  t.mock.timers.tick(240000);
+  assert.ok((await channel.exchange(request)).ok);
+  t.mock.timers.tick(240000);
+  assert.ok((await channel.exchange(request)).ok);
+  t.mock.timers.tick(300001);
+  assert.equal(channel.closed.aborted, true);
+  assert.deepEqual(await channel.exchange(request), { ok: false, reason: 'expired' });
+});
+
+test('fixed expiry stays absolute even after a recent exchange', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+  const setup = example();
+  const channel = await open(t, setup);
+  t.mock.timers.tick(240000);
+  assert.ok((await channel.exchange(request)).ok);
+  t.mock.timers.tick(60001);
+  assert.equal(channel.closed.aborted, true);
+});
+
+test('server enforces configured past age and fixed future allowance in seconds', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  for (const [maxAge, offset, accepted] of [
+    [60, -61, false], [60, -60, true], [330, -330, true], [330, -331, false],
+    [330, 30, true], [330, 31, false],
+  ]) {
+    const setup = example('idle', maxAge);
+    const forward = setup.link.exchange.bind(setup.link);
+    setup.link.exchange = (frame, signal) => {
+      const dto = decode(frame);
+      dto.u.time += offset;
+      return forward(encode(dto), signal);
+    };
+    const result = await connect(setup.target, setup.link);
+    if (result.ok) result.value.channel.close();
+    assert.equal(result.ok, accepted);
+    assert.equal(setup.calls.length, Number(accepted));
+  }
+  for (const age of [0, -1, 331, 1.5, Infinity]) {
+    assert.throws(() => example('fixed', age), RangeError);
+  }
 });

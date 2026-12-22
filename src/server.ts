@@ -1,7 +1,7 @@
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
-import { base64, decode, encode, failure, fields, handshake, importKey, lifetime, open, parse, readFrame, readPayload, appPayload, seal, text } from "./common.js";
-import type { ChannelScope, Result } from './common.js';
-export type { ChannelScope, Failure, Result } from './common.js';
+import { base64, decode, encode, failure, fields, handshake, importKey, lifetime, maxRequestField, open, parse, readFrame, readPayload, appPayload, seal, text } from "./common.js";
+import type { ChannelScope, Expiry, Result } from './common.js';
+export type { ChannelScope, Expiry, Failure, Result } from './common.js';
 
 /** Bound to the configured signing identity. The service keeps its private key. */
 export interface ServerIdentity extends ChannelScope {
@@ -34,6 +34,10 @@ export interface Application {
 }
 
 export interface ServerOptions {
+  /** Fixed by default. Idle mode renews only the channel, never an application grant. */
+  readonly expiry?: Expiry;
+  /** Oldest accepted request in seconds, 1 through 330. Defaults to 60. */
+  readonly maxRequestAgeSeconds?: number;
   readonly identity: ServerIdentity;
   readonly state: StateProtection;
   readonly replay: ReplayStore;
@@ -62,18 +66,25 @@ export function createChannelServer(options: ServerOptions): ChannelServer {
 class Server implements ChannelServer {
   readonly #plugins: ServerOptions;
   readonly #scope: string;
+  readonly #maxAge: number;
 
   constructor(options: ServerOptions) {
     this.#plugins = { ...options };
+    this.#maxAge = options.maxRequestAgeSeconds ?? 60;
+    if (!Number.isSafeInteger(this.#maxAge) || this.#maxAge < 1 || this.#maxAge > 330) {
+      throw new RangeError('Invalid maximum request age');
+    }
     const { serviceId, purpose } = options.identity;
-    this.#scope = JSON.stringify([text(serviceId), text(purpose)]);
+    const scope = [text(serviceId), text(purpose)];
+    if (options.expiry === 'idle') scope.push('idle');
+    this.#scope = JSON.stringify(scope);
   }
 
   async #protect(phase: Phase, id: string, secret: Uint8Array, expires: number) {
     const state = encode({
       scope: this.#scope, phase, id, expires, step: crypto.randomUUID(), secret: base64(secret),
     });
-    try { return text(await this.#plugins.state.protect(state, expires), 512 * 1024); }
+    try { return text(await this.#plugins.state.protect(state, expires), maxRequestField); }
     finally { state.fill(0); }
   }
 
@@ -98,7 +109,7 @@ class Server implements ChannelServer {
     let expires = Infinity;
     try {
       signal.throwIfAborted();
-      const dto = readFrame(frame);
+      const dto = readFrame(frame, 'request');
       const restored = await this.#plugins.state.restore(dto.state);
       if (!restored) return failure('rejected');
       let state;
@@ -128,14 +139,19 @@ class Server implements ChannelServer {
         if (!opening) action = await open(key, dto.e!);
         const { nonce, time, ...data } = fields(action);
         const requestId = text(nonce);
+        if (requestId.length < 8) return failure('rejected');
+        const now = Math.floor(Date.now() / 1000);
         if (typeof time !== 'number' || !Number.isSafeInteger(time)
-          || Math.abs(Math.floor(Date.now() / 1000) - time) > 60) return failure('rejected');
+          || time > now + 30 || time < now - this.#maxAge) return failure('rejected');
         const payload = opening ? null : appPayload(data);
         const { replay, application } = this.#plugins;
         current(signal, expires);
-        const once = (kind: string, value: string) =>
-          replay.consume(JSON.stringify([this.#scope, id, kind, value]), expires);
-        if (await once('state', step) !== true || await once('nonce', requestId) !== true) {
+        const once = (kind: string, value: string, until: number) =>
+          replay.consume(JSON.stringify([this.#scope, id, kind, value]), until);
+        // A new state can outlive this one. Keep the nonce through its last valid second.
+        const nonceExpiry = this.#plugins.expiry === 'idle'
+          ? Math.max(expires, (time + this.#maxAge + 1) * 1000) : expires;
+        if (await once('state', step, expires) !== true || await once('nonce', requestId, nonceExpiry) !== true) {
           return failure('rejected');
         }
         current(signal, expires);
@@ -146,9 +162,11 @@ class Server implements ChannelServer {
           : await application.onRequest(context, payload);
         current(signal, expires);
         const e = await seal(key, { ...readPayload(reply), nonce: requestId });
-        const token = await this.#protect('active', id, secret, expires);
         current(signal, expires);
-        return { ok: true, value: encode({ state: token, exp: Math.floor(expires / 1000), e }) };
+        const nextExpiry = this.#plugins.expiry === 'idle' ? Date.now() + lifetime : expires;
+        const token = await this.#protect('active', id, secret, nextExpiry);
+        current(signal, expires);
+        return { ok: true, value: encode({ state: token, exp: Math.floor(nextExpiry / 1000), e }) };
       } finally { secret.fill(0); }
     } catch {
       if (dispatched) return failure('outcome-unknown');

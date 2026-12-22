@@ -13,7 +13,9 @@ export type Failure =
   | 'untrusted-server' | 'rejected' | 'outcome-unknown';
 
 export const handshake = 'PQ_KEY_EXCHANGE';
+export type Expiry = 'fixed' | 'idle';
 export const lifetime = 300_000;
+export const maxRequestField = 192 * 1024;
 const maxBytes = 1024 * 1024;
 const maxAction = 256 * 1024;
 const encoder = new TextEncoder();
@@ -58,17 +60,18 @@ export function decode(value: unknown, size?: number): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export function readFrame(bytes: Uint8Array) {
+export function readFrame(bytes: Uint8Array, direction: 'request' | 'response') {
   const dto = parse(bytes);
-  const state = text(dto.state, maxBytes);
+  // A response token must fit back into the next request.
+  const state = text(dto.state, maxRequestField);
   if (('u' in dto) === ('e' in dto)) throw new Error('Expected one action');
   return 'u' in dto
     ? { state, u: fields(dto.u) }
-    : { state, e: text(dto.e, maxBytes) };
+    : { state, e: text(dto.e, direction === 'request' ? maxRequestField : maxBytes) };
 }
 
 export function appPayload(value: Fields): Uint8Array<ArrayBuffer> {
-  const type = text(value.type);
+  const type = text(value.type, 128);
   if ([handshake, 'FAILED', 'Captcha', 'ECDHE'].includes(type) || 'nonce' in value || 'time' in value) {
     throw new Error('Reserved action');
   }

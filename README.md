@@ -9,11 +9,17 @@ integration and independent review remain open. See the [security model](SECURIT
 for trust configuration, message formats and storage requirements.
 
 Application payloads are UTF-8 JSON objects up to 256 KiB with a nonempty
-`type` of at most 256 characters. For example, send
+`type` of at most 128 UTF-16 code units. For example, send
 `new TextEncoder().encode(JSON.stringify({ type: 'question', id: 1 }))`.
 The codec parses and reserializes each object. Use strings to preserve exact
 binary data. Reserve `time` and `nonce` for the channel and avoid the action
 types `PQ_KEY_EXCHANGE`, `FAILED`, `Captcha` and `ECDHE`.
+
+Requests have a separate wire limit. The encrypted field must fit 192 KiB of
+Base64 text including its prefix. At most 147,425 UTF-8 bytes fit after adding
+the nonce and timestamp to the JSON object. A larger request returns
+`rejected` locally before transmission. Replies may use the full 256 KiB
+application limit. Stream large objects through a separate data transport.
 
 ## Client
 
@@ -96,6 +102,20 @@ function serve(
 4. Return a protected reply with the matching request identifier and updated
    state. Reject unexpected phases. A cancelled or superseded handler must
    never publish state into another channel.
+
+## Choosing the channel lifetime
+
+The default `expiry: 'fixed'` ends a channel after five minutes. To support a
+five-minute inactivity timeout, set `expiry: 'idle'` on both `TrustedServer`
+and `ServerOptions`. Each peer uses its own clock. A matching protected reply
+restarts the client timer. The server issues a new deadline for the next state
+after handling a valid request. Reconnect when changing modes.
+
+The server accepts requests up to 60 seconds old by default. Set
+`maxRequestAgeSeconds` on `ServerOptions` to an integer from 1 to 330 for the
+required delivery window. Invalid configuration throws a `RangeError` when
+constructing the server. Each application enforces its own deadlines for user
+authorization, challenges and operations independently of the channel timer.
 
 ## Responsibility and lifetime
 

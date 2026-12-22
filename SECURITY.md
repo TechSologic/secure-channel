@@ -27,15 +27,21 @@ authenticated HTTPS, endpoint policy, request limits and rate limits in place.
 
 Frames are UTF-8 JSON objects of at most 1 MiB. Each includes an opaque
 `state` and either an opening action `u` or a protected action `e`. The `exp`
-hint uses Unix seconds. The server enforces its own absolute five-minute
-deadline. The client starts its five-minute timer when connecting.
+hint uses Unix seconds. Each `state` and inbound `e` field is limited
+to 196,608 characters. A server must issue a token that fits the next request.
+The client starts a five-minute timer when connecting. The server protects
+each state's absolute deadline. Fixed mode preserves the opening deadline.
+Idle mode issues a new five-minute deadline only for the next state. The
+previous state remains single-use. Enforce independent challenge expiry,
+revocation and any maximum session lifetime in the application.
 
 The opening action type is `PQ_KEY_EXCHANGE`. The offer carries Base64
 `request.pk` and `request.sig`. The answer carries Base64 `result.cipherText`.
 Protected actions use `G2:` followed by standard Base64 of a fresh 12-byte
 random IV, ciphertext and 16-byte authentication tag. Each request supplies
-a random UUID nonce and Unix time in seconds. The server accepts at most 60
-seconds of clock difference. Protected replies echo the nonce and omit time.
+a random UUID nonce and Unix time in seconds. The server accepts requests up to 30 seconds
+ahead and up to `maxRequestAgeSeconds` behind its clock (default 60). A peer
+nonce must be a nonblank string of 8 to 256 UTF-16 code units. Protected replies echo the nonce and omit time.
 The outer token is authenticated by the server's state plugin. The client
 treats it as opaque. Frame length and routing metadata remain visible.
 
@@ -52,7 +58,8 @@ treats it as opaque. Frame length and routing metadata remain visible.
 - Share state across serving instances or route to its owner. Retire records
   at the absolute expiry supplied in milliseconds. `consume` must atomically
   record each previously unused identifier until that deadline, across all
-  instances and restarts. Two independent claims cover step and nonce. A
+  instances and restarts. For idle expiry a nonce claim may outlive the state
+  that carried the request. Two independent claims cover step and nonce. A
   partial claim can end a conversation. Never roll one back to retry a write.
 - Enforce frame limits before buffering. Keep state, raw messages and key
   material out of telemetry. Return bounded failures and apply local timeouts.
