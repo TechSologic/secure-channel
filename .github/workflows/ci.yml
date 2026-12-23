@@ -15,6 +15,8 @@ jobs:
           package-manager-cache: false
       - run: node scripts/check-release.mjs
       - run: node --test scripts/check-release.test.mjs
+      - run: node --test scripts/check-bootstrap-publish.test.mjs
+      - run: node --test scripts/check-public-source.test.mjs
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node scripts/pack-release.mjs

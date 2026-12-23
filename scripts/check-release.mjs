@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const repository = "TechSologic/secure-channel";
 const packageName = "@techsologic/secure-channel";
+const bootstrapVersion = "0.1.0-beta.1";
 // Build metadata is deliberately excluded: every release has one unambiguous npm version.
 const versionPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
@@ -35,6 +36,13 @@ export function releaseMetadata(manifest, lock, env = {}) {
   }
   const requested =
     env.NPM_PUBLISH_ENABLED === "true" && env.GITHUB_EVENT_NAME === "push" && tagged;
+  if (![undefined, "", "false", "true"].includes(env.NPM_BOOTSTRAP_ENABLED)) {
+    throw new Error("NPM_BOOTSTRAP_ENABLED must be true, false, or unset.");
+  }
+  const bootstrapEnabled = env.NPM_BOOTSTRAP_ENABLED === "true";
+  if (bootstrapEnabled && manifest.version !== bootstrapVersion) {
+    throw new Error(`Bootstrap publishing is restricted to ${bootstrapVersion}.`);
+  }
   if (requested && manifest.private === true) {
     throw new Error(
       "Publishing is enabled, but package.json is still private. Prepare a release first.",
@@ -47,6 +55,7 @@ export function releaseMetadata(manifest, lock, env = {}) {
     version: manifest.version,
     dist_tag: match[4] ? "next" : "latest",
     publish: requested,
+    bootstrap: requested && bootstrapEnabled,
   };
 }
 

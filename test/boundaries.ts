@@ -22,3 +22,6 @@ const context: ChannelContext = { channelId: 'external', signal };
 createChannelServer({ identity: options.identity, state: options.state, application: options.application });
 // @ts-expect-error A failed connection has no channel.
 connect(target, transport).then(result => result.value.channel);
+
+// @ts-expect-error Continuation data is confined to the server handler.
+channel.state;

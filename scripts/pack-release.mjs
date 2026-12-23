@@ -13,7 +13,7 @@ const [pack] = JSON.parse(execFileSync('npm', [
 assert.equal(pack.name, pkg.name);
 assert.equal(pack.version, pkg.version);
 const files = new Set(pack.files.map(file => file.path));
-const required = ['README.md', 'LICENSE', 'package.json', ...pkg.files.filter(path => path !== 'dist')];
+const required = ['README.md', 'LICENSE', 'TRADEMARKS.md', 'package.json', ...pkg.files.filter(path => path !== 'dist')];
 for (const path of required) assert(files.has(path), 'Missing ' + path);
 for (const path of files) {
   assert(required.includes(path) || /^dist\/[\w/-]+(?:\.d\.ts|\.js)$/.test(path), 'Unexpected ' + path);

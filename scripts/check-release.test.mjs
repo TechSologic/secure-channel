@@ -32,6 +32,21 @@ test('publishing requires a matching package, repository, tag and public manifes
 });
 test('prereleases go to next and stable versions go to latest', () => {
   assert.equal(check().publish, true);
+  assert.equal(check().bootstrap, false);
   assert.equal(check().dist_tag, 'latest');
   assert.equal(check({ version: '1.0.0-alpha.1' }).dist_tag, 'next');
+});
+test('bootstrap is restricted to the first beta and exact matching tag', () => {
+  const beta = { version: '0.1.0-beta.1' };
+  assert.equal(check(beta, { NPM_BOOTSTRAP_ENABLED: 'true' }).bootstrap, true);
+  assert.equal(check(beta, {
+    NPM_BOOTSTRAP_ENABLED: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch',
+  }).bootstrap, false);
+  assert.throws(() => check({ version: '0.1.0-beta.2' }, {
+    NPM_BOOTSTRAP_ENABLED: 'true',
+  }), /restricted to 0\.1\.0-beta\.1/);
+  assert.throws(() => check(beta, {
+    NPM_BOOTSTRAP_ENABLED: 'true', GITHUB_REF_NAME: 'v0.1.0-beta.2',
+  }), /tag/);
+  assert.throws(() => check(beta, { NPM_BOOTSTRAP_ENABLED: 'yes' }), /must be true/);
 });

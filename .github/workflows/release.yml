@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       publish: ${{ steps.metadata.outputs.publish }}
+      bootstrap: ${{ steps.metadata.outputs.bootstrap }}
       dist-tag: ${{ steps.metadata.outputs.dist_tag }}
       package-sha256: ${{ steps.package.outputs.sha256 }}
     steps:
@@ -31,8 +32,11 @@ jobs:
         id: metadata
         env:
           NPM_PUBLISH_ENABLED: ${{ vars.NPM_PUBLISH_ENABLED }}
+          NPM_BOOTSTRAP_ENABLED: ${{ vars.NPM_BOOTSTRAP_ENABLED }}
         run: node scripts/check-release.mjs
       - run: node --test scripts/check-release.test.mjs
+      - run: node --test scripts/check-bootstrap-publish.test.mjs
+      - run: node --test scripts/check-public-source.test.mjs
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: node scripts/pack-release.mjs
@@ -60,11 +64,16 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
+      - name: Require anonymous public source at this exact tag
+        run: node scripts/check-public-source.mjs
       - name: Install npm with trusted publishing support
         run: npm install --global npm@11.21.0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -75,10 +84,31 @@ jobs:
         env:
           EXPECTED_SHA256: ${{ needs.validate.outputs.package-sha256 }}
         run: echo "$EXPECTED_SHA256  .release/package.tgz" | sha256sum --check --strict
+      - name: Check one-time first beta bootstrap
+        if: needs.validate.outputs.bootstrap == 'true'
+        env:
+          NPM_PUBLISH_ENABLED: ${{ vars.NPM_PUBLISH_ENABLED }}
+          NPM_BOOTSTRAP_ENABLED: ${{ vars.NPM_BOOTSTRAP_ENABLED }}
+          NPM_DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
+        run: node scripts/check-bootstrap-publish.mjs
+      - name: Publish first beta with protected bootstrap token
+        if: needs.validate.outputs.bootstrap == 'true'
+        env:
+          NPM_DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_BOOTSTRAP_TOKEN is missing from the protected npm environment."
+            exit 1
+          fi
+          npm publish .release/package.tgz --provenance --access public \
+            --tag "$NPM_DIST_TAG" --ignore-scripts \
+            --registry https://registry.npmjs.org
       - name: Publish the validated artifact using OIDC
+        if: needs.validate.outputs.bootstrap != 'true'
         env:
           NPM_DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
         run: >-
-          npm publish .release/package.tgz --access public
+          npm publish .release/package.tgz --provenance --access public
           --tag "$NPM_DIST_TAG" --ignore-scripts
           --registry https://registry.npmjs.org

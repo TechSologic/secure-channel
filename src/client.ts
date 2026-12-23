@@ -1,6 +1,6 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
-import { appPayload, base64, decode, encode, failure, fields, handshake, importKey, lifetime, maxRequestField, open, readFrame, readPayload, seal, text } from "./common.js";
+import { appPayload, base64, decode, encode, failure, fields, handshake, importKey, lifetime, maxRequestBytes, maxRequestField, offerContext, offerMessage, open, readFrame, readPayload, seal, text } from "./common.js";
 import type { ChannelScope, Expiry, Result } from './common.js';
 export type { ChannelScope, Expiry, Failure, Result } from './common.js';
 
@@ -19,7 +19,7 @@ export interface Transport {
 }
 
 export interface ClientChannel {
-  /** Aborted on local close, invalidation or expiry. */
+  /** Aborted with the failure code. A close during dispatch reports outcome-unknown. */
   readonly closed: AbortSignal;
   /** One outstanding request. Return only the authenticated matching reply. */
   exchange(payload: Uint8Array, signal?: AbortSignal): Promise<Result<Uint8Array>>;
@@ -49,6 +49,7 @@ class Session implements ClientChannel {
   #key?: CryptoKey | undefined;
   #state = '';
   #pending = false;
+  #dispatched = false;
 
   readonly #idle: boolean;
 
@@ -61,11 +62,15 @@ class Session implements ClientChannel {
   get closed() { return this.#lifetime.signal; }
 
   close() {
+    this.#retire(this.#dispatched ? 'outcome-unknown' : Date.now() >= this.#expires ? 'expired' : 'closed');
+  }
+
+  #retire(reason: 'closed' | 'expired' | 'cancelled' | 'rejected' | 'outcome-unknown') {
     if (this.closed.aborted) return;
     clearTimeout(this.#timer);
     this.#key = undefined;
     this.#state = '';
-    this.#lifetime.abort();
+    this.#lifetime.abort(reason);
     try { this.#transport.close(); } catch { /* Local access has ended. */ }
   }
 
@@ -89,8 +94,7 @@ class Session implements ClientChannel {
     let reason: 'untrusted-server' | 'unavailable' | 'rejected' = 'unavailable';
     try {
       const firstReply = await this.#run(signal, async active => {
-        text(server.serviceId);
-        text(server.purpose);
+        const context = offerContext(server);
         const pinned = Uint8Array.from(server.verificationKey);
         const incoming = await this.#transport.start(active);
         this.#check(active);
@@ -100,7 +104,7 @@ class Session implements ClientChannel {
         const offer = fields(frame.u.request);
         const pk = decode(offer.pk, ml_kem1024.lengths.publicKey);
         const signature = decode(offer.sig, ml_dsa65.lengths.signature);
-        if (!ml_dsa65.verify(signature, pk, pinned)) throw new Error('Untrusted offer');
+        if (!ml_dsa65.verify(signature, offerMessage(context, pk), pinned)) throw new Error('Untrusted offer');
         reason = 'rejected';
         const { cipherText, sharedSecret } = ml_kem1024.encapsulate(pk);
         let key: CryptoKey;
@@ -109,9 +113,9 @@ class Session implements ClientChannel {
         this.#key = key;
         const nonce = crypto.randomUUID();
         const outgoing = encode({ state: frame.state, u: {
-          type: handshake, request: '', result: { cipherText: base64(cipherText) },
+          type: handshake, request: {}, result: { cipherText: base64(cipherText) },
           message: [], reason: '', nonce, time: Math.floor(Date.now() / 1000),
-        } });
+        } }, maxRequestBytes);
         dispatched = true;
         return this.#reply(await this.#transport.exchange(outgoing, active), nonce, active);
       });
@@ -134,7 +138,6 @@ class Session implements ClientChannel {
     if (this.closed.aborted || !this.#key) return failure('closed');
     if (this.#pending) return failure('busy');
     this.#pending = true;
-    let dispatched = false;
     try {
       const key = this.#key;
       const reply = await this.#run(signal, async active => {
@@ -143,18 +146,25 @@ class Session implements ClientChannel {
         const e = await seal(key, { ...action, nonce, time: Math.floor(Date.now() / 1000) });
         this.#check(active);
         // Bound the actual encoded field, including nonce, timestamp, IV and tag.
-        const frame = encode({ state: this.#state, e: text(e, maxRequestField) });
-        dispatched = true;
+        const frame = encode({ state: this.#state, e: text(e, maxRequestField) }, maxRequestBytes);
+        this.#dispatched = true;
         return this.#reply(await this.#transport.exchange(frame, active), nonce, active);
       });
       this.#check(this.closed);
       signal?.throwIfAborted();
       return { ok: true, value: reply };
     } catch {
-      this.close();
-      if (dispatched) return failure('outcome-unknown');
-      return failure(signal?.aborted ? 'cancelled' : 'rejected');
-    } finally { this.#pending = false; }
+      // Decide before cleanup, which itself closes the channel.
+      const reason = this.#dispatched ? 'outcome-unknown'
+        : Date.now() >= this.#expires ? 'expired'
+        : this.closed.aborted ? 'closed'
+        : signal?.aborted ? 'cancelled' : 'rejected';
+      this.#retire(reason);
+      return failure(reason);
+    } finally {
+      this.#pending = false;
+      this.#dispatched = false;
+    }
   }
 
   async #reply(bytes: Uint8Array, expected: string, active: AbortSignal) {

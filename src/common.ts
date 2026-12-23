@@ -16,8 +16,9 @@ export const handshake = 'PQ_KEY_EXCHANGE';
 export type Expiry = 'fixed' | 'idle';
 export const lifetime = 300_000;
 export const maxRequestField = 192 * 1024;
+export const maxRequestBytes = 256 * 1024;
 const maxBytes = 1024 * 1024;
-const maxAction = 256 * 1024;
+export const maxAction = 256 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 export type Fields = Record<string, unknown>;
@@ -36,6 +37,15 @@ export function text(value: unknown, limit = 256): string {
   return value;
 }
 
+// Snapshot the local identity before any transport or provider can run.
+export function offerContext({ serviceId, purpose }: ChannelScope) {
+  return ['@techsologic/secure-channel/offer/v2', text(serviceId), text(purpose)] as const;
+}
+
+export function offerMessage(context: ReturnType<typeof offerContext>, publicKey: Uint8Array) {
+  return encoder.encode(JSON.stringify([...context, base64(publicKey)]));
+}
+
 export function encode(value: Fields, limit = maxBytes): Uint8Array<ArrayBuffer> {
   const bytes = encoder.encode(JSON.stringify(value));
   if (bytes.byteLength > limit) throw new Error('Frame too large');
@@ -44,7 +54,12 @@ export function encode(value: Fields, limit = maxBytes): Uint8Array<ArrayBuffer>
 
 export function parse(bytes: Uint8Array, limit = maxBytes): Fields {
   if (!(bytes instanceof Uint8Array) || bytes.length > limit) throw new Error('Invalid frame');
-  return fields(JSON.parse(decoder.decode(bytes)));
+  return fields(JSON.parse(decoder.decode(bytes), (_key, value) => {
+    // Reserializing an overflow would produce null. Large integer IDs need strings.
+    if (typeof value === 'number' && (!Number.isFinite(value)
+      || (Number.isInteger(value) && !Number.isSafeInteger(value)))) throw new Error('Unsupported number');
+    return value;
+  }));
 }
 
 export function base64(bytes: Uint8Array): string {
@@ -61,7 +76,7 @@ export function decode(value: unknown, size?: number): Uint8Array<ArrayBuffer> {
 }
 
 export function readFrame(bytes: Uint8Array, direction: 'request' | 'response') {
-  const dto = parse(bytes);
+  const dto = parse(bytes, direction === 'request' ? maxRequestBytes : maxBytes);
   // A response token must fit back into the next request.
   const state = text(dto.state, maxRequestField);
   if (('u' in dto) === ('e' in dto)) throw new Error('Expected one action');
