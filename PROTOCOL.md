@@ -4,6 +4,9 @@ The client chooses a trusted service configuration and owns a single transport.
 The server chooses the signing provider, storage and application. See
 [SECURITY.md](SECURITY.md) for the assumptions each host must satisfy.
 
+The following sections describe scoped v2. [Host-managed callbacks](#host-managed-callbacks)
+have a distinct signature input and leave the envelope with the host.
+
 ## One conversation
 
 ```mermaid
@@ -125,3 +128,27 @@ The optional dedicated port carries one outstanding application request
 the nonce, holds the channel key and advances the continuation. A worker
 waits up to five minutes for a reply before retiring pending work as unknown.
 The worker protocol is local to a trusted application.
+
+## Host-managed callbacks
+
+1. `createCallbackOffer` generates a fresh ML-KEM-1024 pair. The provider signs the
+   **raw public key bytes** with ML-DSA-65. Its synchronous `store` function must
+   copy the pending private key into protected storage before returning a handle.
+   The library clears the provided byte array on return. Protect the handle as
+   secret state, including when it contains the encoded key itself.
+2. Send `{ pk, sig }` in the host's request. Both fields and the returned
+   `cipherText` use standard padded Base64. `acceptCallbackOffer` verifies the
+   signature under the configured key before encapsulation. Neither peer signs
+   service or purpose labels in this mode. Scope the signing identity externally.
+3. Consume the pending state exactly once and pass the private key in an owned
+   byte array to `finishCallbackExchange`. That array is cleared on success and
+   failure. Both peers use the 32 shared bytes as the AES-256-GCM key. The host
+   confirms the key through an authenticated response to the opening nonce.
+4. `encryptAction` encodes a string as UTF-8. A packet is `G2:` followed by
+   standard Base64 of a fresh 12-byte IV, ciphertext and a 16-byte tag in that
+   order. `decryptAction` accepts only G2. Hosts serialize and bound the full
+   action, including nonce and time. They enforce freshness, atomic replay
+   checks, authorization and reply matching even when requests overlap.
+
+The callback interface does not apply v2 size, JSON, ordering or expiry rules.
+See `test/callback.test.mjs` for an independent G2 codec and callback fixtures.

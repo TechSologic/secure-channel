@@ -1,6 +1,6 @@
 {
   "name": "@techsologic/secure-channel",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "description": "Server-authenticated request and reply channels for JavaScript applications",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -16,6 +16,18 @@
     "./server": {
       "types": "./dist/server.d.ts",
       "default": "./dist/server.js"
+    },
+    "./callback-client": {
+      "types": "./dist/callback-client.d.ts",
+      "default": "./dist/callback-client.js"
+    },
+    "./callback-server": {
+      "types": "./dist/callback-server.d.ts",
+      "default": "./dist/callback-server.js"
+    },
+    "./actions": {
+      "types": "./dist/actions.d.ts",
+      "default": "./dist/actions.js"
     }
   },
   "files": [

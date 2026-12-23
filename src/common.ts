@@ -99,18 +99,21 @@ export function readPayload(data: Uint8Array): Fields {
   return value;
 }
 
-export async function importKey(raw: Uint8Array): Promise<CryptoKey> {
+export async function importKey(raw: Uint8Array, extractable = false): Promise<CryptoKey> {
   const copy = Uint8Array.from(raw);
   try {
     if (copy.length !== 32) throw new Error('Invalid session key');
-    return await crypto.subtle.importKey('raw', copy, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    return await crypto.subtle.importKey('raw', copy, 'AES-GCM', extractable, ['encrypt', 'decrypt']);
   } finally { copy.fill(0); }
 }
 
 export async function seal(key: CryptoKey, action: Fields): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = encode(action, maxAction + 1024);
+  return sealBytes(key, encode(action, maxAction + 1024));
+}
+
+export async function sealBytes(key: CryptoKey, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
     const body = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
     const packet = new Uint8Array(iv.length + body.byteLength);
     packet.set(iv);
@@ -122,8 +125,12 @@ export async function seal(key: CryptoKey, action: Fields): Promise<string> {
 export async function open(key: CryptoKey, encrypted: string): Promise<Fields> {
   if (!encrypted.startsWith('G2:')) throw new Error('Unsupported action');
   const bytes = decode(encrypted.slice(3));
-  const plain = new Uint8Array(await crypto.subtle.decrypt(
+  const plain = await openBytes(key, bytes);
+  try { return parse(plain, maxAction + 1024); } finally { plain.fill(0); }
+}
+
+export async function openBytes(key: CryptoKey, bytes: Uint8Array<ArrayBuffer>) {
+  return new Uint8Array(await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12)
   ));
-  try { return parse(plain, maxAction + 1024); } finally { plain.fill(0); }
 }

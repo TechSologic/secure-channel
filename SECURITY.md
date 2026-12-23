@@ -1,10 +1,26 @@
 # Security model
 
-This beta candidate supports a short, ordered conversation with one
-service. Use synthetic data for evaluation. Independent review, production storage
+The scoped channel manages a short, ordered conversation with one service. Use synthetic data for evaluation. Independent review, production storage
 qualification and integration tests on each supported platform remain open.
 
-## What a successful connection establishes
+## Host-managed callbacks
+
+The [callback interface](PROTOCOL.md#host-managed-callbacks) verifies a
+signature over the public key alone. It does not authenticate a service label,
+purpose, user or host-managed continuation. Pin a dedicated signing identity to
+each trust boundary and choose the protocol before starting. Never retry a
+rejected v2 offer through the callback interface.
+
+The host protects pending secrets and session keys, consumes pending state
+once, limits sizes, correlates replies by nonce, validates timestamps and
+enforces expiry and replay policy. Treat an accepted offer as provisional
+until a protected reply matches the opening request. On cancellation or
+replacement, discard late results. Never send the complete exchange result or
+log protected state. A raw worker copy makes the key exportable. Use it only
+within the trusted boundary and erase temporary bytes after import. Immutable
+Base64 strings cannot be reliably erased.
+
+## What a successful scoped connection establishes
 
 1. The host selects a trusted endpoint, service ID, purpose and ML-DSA-65
    verification key. The signing plugin signs a [v2 transcript](PROTOCOL.md#signed-offer-v2)

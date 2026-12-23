@@ -4,18 +4,19 @@ A server-authenticated channel for applications that exchange requests and repli
 The application chooses the service it trusts and decides what a connected caller
 may do. The channel authenticates the service and protects the conversation.
 
-**Standalone beta candidate (`0.1.0-beta.1`) prepared for publication review.**
-Run the synthetic tests on Node.js 24. Production integration and independent
-review remain open. See the [security model](SECURITY.md) for trust configuration
-and storage requirements. The [protocol guide](PROTOCOL.md)
-maps message formats and state changes to the regression tests.
+Choose the protocol in trusted configuration before opening a connection.
+The **scoped channel** manages a complete sequential conversation. The
+[callback interface](#host-managed-callbacks) handles key exchange and encrypted
+actions for applications that manage their own envelopes, concurrency and replay
+checks. Keep the selection fixed for the session.
 
-The software is [AGPL-3.0-only](LICENSE). The [branding and official-release
-policy](TRADEMARKS.md) addresses provenance separately from software rights.
-For a published `0.1.0-beta.1`, the corresponding source is the public
-[v0.1.0-beta.1 tag](https://github.com/TechSologic/secure-channel/tree/v0.1.0-beta.1).
-The release workflow requires that tag to resolve to its exact build commit
-without authentication before publishing the npm archive.
+Read the [security model](SECURITY.md) and [protocol guide](PROTOCOL.md)
+before integrating either interface. Use synthetic data for beta evaluation.
+The software is [AGPL-3.0-only](LICENSE). See the [branding and official-release
+policy](TRADEMARKS.md). Each public release has a matching source tag named
+`v<package version>` in the [source repository](https://github.com/TechSologic/secure-channel/tags).
+
+## Scoped channel
 
 Application payloads are UTF-8 JSON objects up to 256 KiB with a nonempty
 `type` of at most 128 UTF-16 code units. For example, send
@@ -41,12 +42,9 @@ Both peers must use the same exact labels. A signature for a different
 service or purpose fails with `untrusted-server` before the client sends
 its opening answer.
 
-**Upgrade both peers together.** Starting with `0.1.0-alpha.3`, the
-[v2 offer](PROTOCOL.md#signed-offer-v2) requires a signature over the
-service ID, purpose and ephemeral key. Earlier releases sign the key alone.
-Keep existing channels with their original handlers until they close.
-Alpha.5 also binds the server's request age limit to each continuation. Start
-a fresh channel when changing that limit. Earlier continuations cannot resume.
+The [v2 offer](PROTOCOL.md#signed-offer-v2) signs the service ID, purpose
+and ephemeral key. Configure both peers for v2 before connecting. Start a fresh
+channel when changing the bound request age or expiry policy.
 
 ```ts
 import { connect, type TrustedServer, type Transport } from '@techsologic/secure-channel/client';
@@ -172,6 +170,28 @@ can be a valid protected reply.
 | `unavailable` | No action was dispatched. A new connection may be attempted. |
 | `outcome-unknown` | An action may have reached the service. Reconcile its authoritative result before any retry, including after cancellation. |
 
+## Host-managed callbacks
+
+Use this interface for a protocol that signs the raw ephemeral key. The host
+must already provide a trusted endpoint, dedicated verification key, protected
+continuation state, replay checks, request correlation and session expiry.
+Never select this interface in response to an error from `connect`.
+
+| Location | Entry point | Operation |
+| --- | --- | --- |
+| Server | `@techsologic/secure-channel/callback-server` | `createCallbackOffer({ sign, store })` signs the public key and stores a disposable secret. Send only `value.offer`. Protect `value.pending` on the server. |
+| Client | `@techsologic/secure-channel/callback-client` | `acceptCallbackOffer(offer, verificationKey)` checks the signature against locally pinned bytes. Retain `value.key` and return only `value.cipherText`. |
+| Server | `@techsologic/secure-channel/callback-server` | Consume the pending state once, then call `finishCallbackExchange(cipherText, secretKey)`. The returned Base64 session key belongs in protected server state. |
+| Either peer or a worker | `@techsologic/secure-channel/actions` | `encryptAction(key, text)` and `decryptAction(key, packet)` take a Web Crypto key. A framing or authentication error rejects the promise. |
+
+Check `result.ok` before using any exchange result. If it fails, stop the
+attempt. The client key is non-extractable by default. Only select the third
+argument `'raw-copy'` for a trusted worker bridge that requires exported bytes.
+Prefer structured cloning of the handle. The host must validate the first
+authenticated response and its nonce before accepting the session. See
+[callback ownership and framing](PROTOCOL.md#host-managed-callbacks) and
+[executable examples](test/callback.test.mjs).
+
 ## Run the checks
 
 ```sh
@@ -184,7 +204,7 @@ node scripts/pack-release.mjs
 The source checkout includes a working in-memory transport, signing provider
 and storage example in `test/channel.test.mjs`. It exercises both endpoints.
 The test stores live in one process and assume a short test lifetime. The
-packaging check installs the archive in a fresh directory and loads all three public
+packaging check installs the archive in a fresh directory and loads all six public
 entry points.
 
 ## Application state
