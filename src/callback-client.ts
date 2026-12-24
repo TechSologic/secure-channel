@@ -1,6 +1,7 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
-import { base64, decode, failure, importKey, type Result } from './common.js';
+import { encapsulateSession } from './encapsulate.js';
+import { decode, failure, type Result } from './common.js';
 export type { Failure, Result } from './common.js';
 
 export interface CallbackOffer {
@@ -30,10 +31,6 @@ export async function acceptCallbackOffer(
   } catch { return failure('untrusted-server'); }
 
   try {
-    const { cipherText, sharedSecret } = ml_kem1024.encapsulate(pk);
-    try {
-      const key = await importKey(sharedSecret, transfer === 'raw-copy');
-      return { ok: true, value: { key, cipherText: base64(cipherText) } };
-    } finally { sharedSecret.fill(0); }
+    return { ok: true, value: await encapsulateSession(pk, transfer) };
   } catch { return failure('unavailable'); }
 }

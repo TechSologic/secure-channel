@@ -242,3 +242,7 @@ request slot. The worker receives approved application replies only. Closing an
 idle worker leaves the owner usable. Revoking during an exchange cancels that
 exchange and can retire the owner. A lost port or a cancellation after posting
 a request can yield `outcome-unknown`. Reconcile writes before retrying.
+
+### Callback key transfer
+
+The `/actions` entry point supports opaque key handles and explicit raw-copy transport. Prefer a structured clone of a non-extractable handle. `isSessionKey` checks the handle shape. `receiveSessionKey` accepts that handle or consumes a transferred 32-byte buffer, clearing the buffer even on failure. `exportSessionKeyCopy` requires an exportable key negotiated for that purpose. Protect and clear any copy in transit. Check session ownership after asynchronous operations and discard late results.

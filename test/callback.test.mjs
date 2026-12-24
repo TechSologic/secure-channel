@@ -5,7 +5,7 @@ import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { acceptCallbackOffer } from '@techsologic/secure-channel/callback-client';
 import { createCallbackOffer, finishCallbackExchange } from '@techsologic/secure-channel/callback-server';
-import { encryptAction, decryptAction } from '@techsologic/secure-channel/actions';
+import { encryptAction, decryptAction, exportSessionKeyCopy, receiveSessionKey, isSessionKey } from '@techsologic/secure-channel/actions';
 
 const b64 = bytes => Buffer.from(bytes).toString('base64');
 const unpack = text => Buffer.from(text, 'base64');
@@ -59,12 +59,33 @@ test('server signs the exact public key and consumes the pending secret on compl
   assert.ok(stored.every(b => b === 0));
 });
 
-test('an explicit raw worker copy works with concurrent, independently framed actions', async () => {
+test('a structured clone of the negotiated handle works without exporting a key', async () => {
   const { request, secret } = offer();
-  const { key, cipherText } = value(await acceptCallbackOffer(request, signing.publicKey, 'raw-copy'));
-  const copy = await crypto.subtle.exportKey('raw', key);
+  const { key, cipherText } = value(await acceptCallbackOffer(request, signing.publicKey));
+  value(finishCallbackExchange(cipherText, secret));
+  const clone = structuredClone(key);
+  const worker = await receiveSessionKey(clone);
+  assert.equal(worker, clone);
+  await assert.rejects(exportSessionKeyCopy(worker));
+  assert.equal(await decryptAction(worker, await encryptAction(key, 'request')), 'request');
+  assert.equal(await decryptAction(key, await encryptAction(worker, 'reply')), 'reply');
+});
+
+test('an explicit raw worker copy works with concurrent, independently framed actions', async () => {
+  let secret;
+  const { offer } = value(await createCallbackOffer({
+    sign: bytes => ml_dsa65.sign(bytes, signing.secretKey),
+    store(bytes) { secret = bytes.slice(); return 'pending'; },
+  }));
+  const { key, cipherText } = value(await acceptCallbackOffer(offer, signing.publicKey, 'raw-copy'));
+  const copy = await exportSessionKeyCopy(key);
   assert.equal(b64(copy), value(finishCallbackExchange(cipherText, secret)));
-  const worker = await crypto.subtle.importKey('raw', copy, 'AES-GCM', false, ['decrypt']);
+  const transferred = structuredClone(copy, { transfer: [copy] });
+  assert.equal(copy.byteLength, 0);
+  const worker = await receiveSessionKey(transferred);
+  assert.equal(isSessionKey(worker), true);
+  assert.deepEqual(new Uint8Array(transferred), new Uint8Array(32));
+  assert.equal(await decryptAction(key, await encryptAction(worker, 'reply')), 'reply');
   const payloads = ['{"nonce":"a"}', '{"nonce":"b"}', JSON.stringify({ result: 'x'.repeat(1048576) })];
   const packets = await Promise.all(payloads.map(p => encryptAction(key, p)));
   assert.deepEqual(await Promise.all(packets.reverse().map(p => decryptAction(worker, p))), payloads.reverse());

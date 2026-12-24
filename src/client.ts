@@ -1,6 +1,7 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
-import { appPayload, base64, decode, encode, failure, fields, handshake, importKey, lifetime, maxRequestBytes, maxRequestField, offerContext, offerMessage, open, readFrame, readPayload, seal, text } from "./common.js";
+import { appPayload, decode, encode, failure, fields, handshake, lifetime, maxRequestBytes, maxRequestField, offerContext, offerMessage, open, readFrame, readPayload, seal, text } from "./common.js";
+import { encapsulateSession } from './encapsulate.js';
 import type { ChannelScope, Expiry, Result } from './common.js';
 export type { ChannelScope, Expiry, Failure, Result } from './common.js';
 
@@ -106,14 +107,12 @@ class Session implements ClientChannel {
         const signature = decode(offer.sig, ml_dsa65.lengths.signature);
         if (!ml_dsa65.verify(signature, offerMessage(context, pk), pinned)) throw new Error('Untrusted offer');
         reason = 'rejected';
-        const { cipherText, sharedSecret } = ml_kem1024.encapsulate(pk);
-        let key: CryptoKey;
-        try { key = await importKey(sharedSecret); } finally { sharedSecret.fill(0); }
+        const { key, cipherText } = await encapsulateSession(pk);
         this.#check(active);
         this.#key = key;
         const nonce = crypto.randomUUID();
         const outgoing = encode({ state: frame.state, u: {
-          type: handshake, request: {}, result: { cipherText: base64(cipherText) },
+          type: handshake, request: {}, result: { cipherText },
           message: [], reason: '', nonce, time: Math.floor(Date.now() / 1000),
         } }, maxRequestBytes);
         dispatched = true;
